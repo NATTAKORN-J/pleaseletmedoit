@@ -32,14 +32,14 @@ FLEET_CONFIG = {
 def load_and_process_data():
     status_msg = []
     
-    # สร้าง DataFrame เปล่าๆ มารอไว้ก่อน (กัน Error ถ้าโหลด Sheet ไม่ได้)
+    # สร้าง DataFrame เปล่าๆ มารอไว้ก่อน
     df = pd.DataFrame(columns=['Date', 'Aircraft', 'Position', 'SN_In', 'Note', 'WO', 'Request', 'Action'])
     
     # โหลดข้อมูลจาก Google Sheet
     try:
         df_sheet = pd.read_csv(SHEET_URL)
         
-        # ตรวจสอบว่ามีข้อมูลอย่างน้อย 6 คอลัมน์ไหม (Timestamp, Date, Aircraft, Position, SN_In, Note)
+        # ตรวจสอบว่ามีข้อมูลอย่างน้อย 6 คอลัมน์ไหม
         if len(df_sheet.columns) >= 6:
             # ดึง 5 คอลัมน์หลัก (ข้าม Timestamp คอลัมน์แรก)
             main_data = df_sheet.iloc[:, 1:6].copy()
@@ -51,18 +51,23 @@ def load_and_process_data():
                 extra_data.columns = ['WO', 'Request', 'Action']
                 df_sheet = pd.concat([main_data, extra_data], axis=1)
             else:
-                # ถ้าใน Sheet ยังไม่มีคอลัมน์พวกนี้ ให้สร้างเป็นค่าว่าง
+                # ถ้ายังไม่มีคอลัมน์พวกนี้ ให้สร้างเป็นค่าว่าง
                 df_sheet = main_data
                 df_sheet['WO'] = "-"
                 df_sheet['Request'] = "-"
                 df_sheet['Action'] = "-"
             
-            # ทำความสะอาดข้อมูล (Cleaning)
-            # แปลงเป็นตัวพิมพ์ใหญ่ และลบช่องว่างหัวท้าย
+            # --- CLEANING DATA ---
+            # 1. ทำความสะอาด Position
             df_sheet['Position'] = df_sheet['Position'].astype(str).str.upper().str.strip().str.replace('#', ' ', regex=False)
+            
+            # 2. ทำความสะอาด Aircraft
             df_sheet['Aircraft'] = df_sheet['Aircraft'].astype(str).str.upper().str.strip().str.replace('“', '', regex=False).str.replace('"', '', regex=False)
             
-            # แปลงวันที่ (รองรับ Day First)
+            # 🔥 [AUTO-FIX] ถ้าชื่อมีแค่ 3 ตัว (เช่น PGY) ให้เติม HS- ข้างหน้าอัตโนมัติ
+            df_sheet['Aircraft'] = df_sheet['Aircraft'].apply(lambda x: f"HS-{x}" if len(x) == 3 and x != "NAN" else x)
+            
+            # 3. แปลงวันที่ (รองรับ Day First)
             df_sheet['Date'] = pd.to_datetime(df_sheet['Date'], dayfirst=True, errors='coerce')
             
             # ลบแถวที่วันที่เสีย (NaT)
@@ -87,11 +92,8 @@ def load_and_process_data():
     # เรียงลำดับข้อมูล: เครื่อง -> ตำแหน่ง -> วันที่
     df = df.sort_values(by=['Aircraft', 'Position', 'Date']).reset_index(drop=True)
     
-    # คำนวณวันจบ (Finish Date) เพื่อลากเส้นกราฟ
-    # Logic: วันจบของรายการนี้ = วันเริ่มของรายการถัดไป (ในตำแหน่งเดียวกัน)
+    # คำนวณวันจบ (Finish Date)
     df['Finish'] = df.groupby(['Aircraft', 'Position'])['Date'].shift(-1)
-    
-    # รายการล่าสุด (ที่ยังไม่มีรายการถัดไป) ให้ลากยาวถึง "วันนี้"
     df['Finish'] = df['Finish'].fillna(pd.Timestamp.now())
     
     return df, status_msg
@@ -116,9 +118,12 @@ if df.empty:
     available_aircrafts = []
 else:
     # 1. Filter Aircraft (เลือกเครื่องบิน)
+    # กรองเฉพาะเครื่องบินที่อยู่ในฝูงที่เลือก
     available_aircrafts = sorted([ac for ac in df['Aircraft'].unique() if ac in fleet_aircrafts])
+    
     if not available_aircrafts:
-        st.sidebar.warning("ไม่พบข้อมูลเครื่องบินในฝูงนี้")
+        # กรณีไม่มีข้อมูลในฝูงนี้เลย
+        st.sidebar.warning(f"ยังไม่มีข้อมูลของ {selected_fleet_type}")
         selected_aircraft = []
     else:
         selected_aircraft = st.sidebar.multiselect(
@@ -199,6 +204,7 @@ else:
             hover_cols = ["Aircraft", "Position", "Date", "SN_In", "WO", "Request", "Action"]
 
             with tab1:
+                # สร้างกราฟ Timeline
                 filtered_df['Y_Label'] = filtered_df['Aircraft'] + " [" + filtered_df['Position'] + "]"
                 
                 fig1 = px.timeline(
@@ -244,8 +250,6 @@ else:
                 df_show = filtered_df.copy()
                 # แปลงวันที่ให้ดูง่าย
                 df_show['Date'] = df_show['Date'].dt.strftime('%d/%m/%Y')
-                # ถ้า Finish เป็นวันนี้ (Current) ให้โชว์คำว่า "Current" แทนวันที่
-                current_date = pd.Timestamp.now().strftime('%d/%m/%Y')
                 df_show['Finish'] = df_show['Finish'].dt.strftime('%d/%m/%Y')
                 
                 cols = ['Date', 'Aircraft', 'Position', 'SN_In', 'WO', 'Request', 'Action', 'Note']
